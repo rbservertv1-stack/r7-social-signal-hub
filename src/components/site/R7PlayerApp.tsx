@@ -3,6 +3,9 @@ import { Link } from "@tanstack/react-router";
 import type HlsType from "hls.js";
 import {
   AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  ShieldAlert,
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
@@ -43,6 +46,7 @@ const LS = { favs: "r7_favs", recent: "r7_recent", custom: "r7_custom" } as cons
 type Tab = "all" | "favs" | "recent" | "custom";
 type Stage = "idle" | "loading" | "playing" | "error" | "external";
 type Saved = { n: string; u: string };
+type CheckResult = "online" | "offline" | "blocked";
 
 const MAX_ROWS = 400;
 
@@ -115,6 +119,9 @@ export function R7PlayerApp() {
   const [recent, setRecent] = useState<string[]>(() => readStore(LS.recent, []));
   const [custom, setCustom] = useState<Saved[]>(() => readStore(LS.custom, []));
   const [dead, setDead] = useState<Record<string, 1>>({});
+  const [checkResults, setCheckResults] = useState<Record<string, CheckResult>>({});
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkProgress, setCheckProgress] = useState({ done: 0, total: 0 });
   const [alive, setAlive] = useState<Record<string, 1>>({});
   const [autoSkip, setAutoSkip] = useState(true);
   const [clock, setClock] = useState("");
@@ -610,6 +617,78 @@ export function R7PlayerApp() {
     setXtErr(false);
   }, []);
 
+  const runListChecker = useCallback(async (): Promise<Record<string, CheckResult>> => {
+    const imported = channels.filter((c) => c.source === "custom" || c.source === "xtream");
+    const targets = imported.length ? imported : channels;
+    if (!targets.length || checkBusy) return {};
+
+    setCheckBusy(true);
+    setCheckResults({});
+    setCheckProgress({ done: 0, total: targets.length });
+    let cursor = 0;
+    const results: Record<string, CheckResult> = {};
+
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const index = cursor++;
+        const channel = targets[index];
+        if (!channel) continue;
+        let result: CheckResult = "blocked";
+        try {
+          const response = await fetch(channel.u, {
+            method: "GET",
+            headers: { Range: "bytes=0-0" },
+            cache: "no-store",
+            mode: "cors",
+            signal: AbortSignal.timeout(8000),
+          });
+          result = response.ok || response.status === 206 ? "online" : "offline";
+        } catch {
+          // Falha de rede e bloqueio CORS não podem ser distinguidos com segurança no navegador.
+          result = "blocked";
+        }
+        results[channel.u] = result;
+        setCheckResults((previous) => ({ ...previous, [channel.u]: result }));
+        setCheckProgress((previous) => ({ ...previous, done: previous.done + 1 }));
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: Math.min(5, targets.length) }, () => worker()));
+    } finally {
+      setCheckBusy(false);
+      const online = Object.values(results).filter((v) => v === "online").length;
+      const offline = Object.values(results).filter((v) => v === "offline").length;
+      const blocked = Object.values(results).filter((v) => v === "blocked").length;
+      setStatus(`Checker concluído: ${online} online · ${offline} offline · ${blocked} sem confirmação (CORS/rede)`);
+    }
+    return results;
+  }, [channels, checkBusy]);
+
+  const runListCheckerAndRemoveOffline = useCallback(async () => {
+    const results = await runListChecker();
+    const offlineUrls = new Set(
+      Object.entries(results)
+        .filter(([, result]) => result === "offline")
+        .map(([url]) => url)
+    );
+
+    if (offlineUrls.size === 0) {
+      setStatus("Teste concluído: nenhum canal confirmado como offline foi removido.");
+      return;
+    }
+
+    setChannels((previous) => previous.filter((channel) => !offlineUrls.has(channel.u)));
+    setDead((previous) => Object.fromEntries(
+      Object.entries(previous).filter(([url]) => !offlineUrls.has(url))
+    ));
+    setAlive((previous) => Object.fromEntries(
+      Object.entries(previous).filter(([url]) => !offlineUrls.has(url))
+    ));
+
+    setStatus(`${offlineUrls.size} canais confirmados offline foram removidos. Canais sem confirmação foram preservados.`);
+  }, [runListChecker]);
+
   const aliveCount = Object.keys(alive).length;
   const deadCount = Object.keys(dead).length;
 
@@ -710,6 +789,37 @@ export function R7PlayerApp() {
                 <Icon className="size-3.5" />
               </button>
             ))}
+          </div>
+
+          <div className="mx-3 mt-2 rounded-xl border border-neon-cyan/30 bg-neon-cyan/5 p-2">
+            <button
+              type="button"
+              disabled={checkBusy || channels.length === 0}
+              onClick={runListChecker}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-neon-cyan/15 py-2 font-display text-[10px] font-black uppercase tracking-[0.16em] text-neon-cyan transition-all hover:bg-neon-cyan/25 disabled:opacity-50"
+            >
+              {checkBusy ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+              {checkBusy ? `Testando ${checkProgress.done}/${checkProgress.total}…` : "Testar lista IPTV"}
+            </button>
+            <button
+              type="button"
+              disabled={checkBusy || channels.length === 0}
+              onClick={runListCheckerAndRemoveOffline}
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-destructive/50 bg-destructive/10 py-2 font-display text-[10px] font-black uppercase tracking-[0.16em] text-destructive transition-all hover:bg-destructive/20 disabled:opacity-50"
+            >
+              <XCircle className="size-3.5" />
+              Testar e apagar offline
+            </button>
+            {Object.keys(checkResults).length > 0 && (
+              <div className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-1 font-mono text-[9px]">
+                <span className="text-neon-cyan">● {Object.values(checkResults).filter((v) => v === "online").length} online</span>
+                <span className="text-destructive">● {Object.values(checkResults).filter((v) => v === "offline").length} offline</span>
+                <span className="text-muted-foreground">● {Object.values(checkResults).filter((v) => v === "blocked").length} sem confirmação</span>
+              </div>
+            )}
+            <p className="mt-1 text-center font-mono text-[8px] text-muted-foreground">
+              Testa listas importadas/ Xtream. Bloqueios CORS aparecem como sem confirmação.
+            </p>
           </div>
 
           {tab === "custom" && (
@@ -913,8 +1023,11 @@ export function R7PlayerApp() {
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
-                      {alive[c.u] && <span className="text-[8px] text-neon-cyan">●</span>}
-                      {dead[c.u] && <span className="text-[8px] text-destructive">✕</span>}
+                      {checkResults[c.u] === "online" && <CheckCircle2 className="size-3 shrink-0 text-neon-cyan" aria-label="Online" />}
+                      {checkResults[c.u] === "offline" && <XCircle className="size-3 shrink-0 text-destructive" aria-label="Offline" />}
+                      {checkResults[c.u] === "blocked" && <ShieldAlert className="size-3 shrink-0 text-muted-foreground" aria-label="Sem confirmação: CORS ou rede" />}
+                      {!checkResults[c.u] && alive[c.u] && <span className="text-[8px] text-neon-cyan">●</span>}
+                      {!checkResults[c.u] && dead[c.u] && <span className="text-[8px] text-destructive">✕</span>}
                       <span className="truncate text-[11px] font-medium">{c.n}</span>
                       {c.q && (
                         <span
