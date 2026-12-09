@@ -737,7 +737,7 @@ export function R7PlayerApp() {
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
         <aside
           className={cn(
-            "order-2 flex h-[46vh] w-full flex-col border-t border-border/60 bg-surface-deep/80 lg:static lg:order-none lg:z-auto lg:h-auto lg:w-[330px] lg:max-w-[340px] lg:border-r lg:border-t-0 lg:bg-surface-deep/70 lg:backdrop-blur-xl",
+            "order-2 flex h-[46vh] min-h-0 w-full flex-col overflow-y-auto overscroll-contain border-t border-border/60 bg-surface-deep/80 lg:static lg:order-none lg:z-auto lg:h-auto lg:w-[330px] lg:max-w-[340px] lg:border-r lg:border-t-0 lg:bg-surface-deep/70 lg:backdrop-blur-xl",
           )}
         >
           <div className="px-3 pt-3">
